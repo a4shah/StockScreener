@@ -1,0 +1,6 @@
+# Optional: only needed for --provider yfinance.
+# Requires native wheels, which Windows Smart App Control may block.
+-r requirements.txt
+yfinance>=0.2.54
+pandas>=2.2
+numpy>=1.26

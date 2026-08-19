@@ -1,0 +1,2 @@
+# The screener needs only requests; the math and cache are pure stdlib.
+requests>=2.32

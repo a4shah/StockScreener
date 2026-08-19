@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+data/cache/
+data/latest.json
+data/latest.csv
+data/universe_cache.json
+_site/
+.DS_Store
+Thumbs.db
+.claude/

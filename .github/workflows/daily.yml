@@ -1,0 +1,100 @@
+name: Daily screen
+
+on:
+  schedule:
+    # 22:30 UTC on weekdays = 18:30 ET in summer, 17:30 ET in winter.
+    # Late enough that both US and Canadian closing prints have settled at Yahoo.
+    - cron: "30 22 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      full_refresh:
+        description: "Re-pull full history for every symbol (slow)"
+        type: boolean
+        default: false
+
+# Never let two screens fight over the price cache.
+concurrency:
+  group: daily-screen
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  screen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run tests
+        run: python -m unittest discover -s tests
+
+      # The cache is what makes this cheap: a cold start pulls ~14 months for
+      # ~8,000 symbols, every later run only tops up the last few sessions.
+      - name: Restore price cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: data/cache
+          key: prices-v1-${{ github.run_id }}
+          restore-keys: prices-v1-
+
+      - name: Run screener
+        env:
+          PYTHONUNBUFFERED: "1"
+          FULL_REFRESH: ${{ inputs.full_refresh }}
+        run: |
+          if [ "$FULL_REFRESH" = "true" ]; then
+            python -m screener.run --full-refresh
+          else
+            python -m screener.run
+          fi
+
+      - name: Save price cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data/cache
+          key: prices-v1-${{ github.run_id }}
+
+      - name: Assemble site
+        run: |
+          mkdir -p _site/data
+          cp -r web/. _site/
+          cp data/latest.json data/latest.csv _site/data/
+          touch _site/.nojekyll   # serve the files as-is, no Jekyll pass
+          ls -lR _site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Upload results
+        uses: actions/upload-artifact@v4
+        with:
+          name: screen-results
+          path: |
+            data/latest.json
+            data/latest.csv
+          retention-days: 90
+
+  deploy:
+    needs: screen
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>New Highs Momentum Screener</title>
+<link rel="stylesheet" href="styles.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><text y='14' font-size='14'>&#128200;</text></svg>">
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <h1>New Highs Momentum Screener</h1>
+    <span class="asof" id="asof">loading&hellip;</span>
+    <span class="spacer"></span>
+    <button id="theme" type="button" title="Toggle light/dark">&#9788;</button>
+    <button id="export" type="button">Export CSV</button>
+  </header>
+
+  <div class="stats" id="stats"></div>
+
+  <div class="filters">
+    <div class="field">
+      <label for="q">Search</label>
+      <input id="q" type="search" placeholder="Symbol or name" autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="market">Market</label>
+      <select id="market">
+        <option value="">All</option>
+        <option value="US">United States</option>
+        <option value="CA">Canada</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="sma">100-day SMA</label>
+      <select id="sma">
+        <option value="">Above or below</option>
+        <option value="above" selected>Above only</option>
+        <option value="below">Below only</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="minhighs">Min new 6-mo highs &mdash; <span class="rangeval" id="minhighsVal">1</span></label>
+      <input id="minhighs" type="range" min="0" max="60" step="1" value="1">
+    </div>
+    <div class="field">
+      <label for="minprice">Min price</label>
+      <input id="minprice" type="number" step="0.5" min="0" placeholder="5.00">
+    </div>
+    <div class="field">
+      <label for="minadv">Min avg volume (20d)</label>
+      <input id="minadv" type="number" step="100000" min="0" placeholder="500000">
+    </div>
+    <div class="field">
+      <label for="maxdays">Max days since last high</label>
+      <input id="maxdays" type="number" step="1" min="0" placeholder="any">
+    </div>
+    <div class="field actions">
+      <button id="reset" type="button">Reset</button>
+    </div>
+  </div>
+
+  <div id="message"></div>
+
+  <div class="tablewrap">
+    <table>
+      <thead><tr id="head"></tr></thead>
+      <tbody id="body"><tr><td class="loading" colspan="15">Loading screen data&hellip;</td></tr></tbody>
+    </table>
+  </div>
+
+  <footer>
+    <p id="rule"></p>
+    <p><strong>Not investment advice.</strong> This is a research tool built on free,
+       unofficial Yahoo Finance data. Prices are end-of-day and unadjusted for
+       dividends; figures may contain errors or gaps. Verify anything before trading.</p>
+  </footer>
+
+</div>
+<script src="app.js"></script>
+</body>
+</html>
