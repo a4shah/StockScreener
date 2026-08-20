@@ -39,10 +39,11 @@ class Config:
     price_filter_currency: str = "local"
 
     # --- Momentum metric ----------------------------------------------------
-    # A "new 6-month high" = today's close exceeds the highest close of the
-    # preceding `high_lookback` sessions (today excluded).
-    high_lookback: int = 126        # ~6 months of trading days
-    count_window: int = 120         # count new highs over the last 120 sessions
+    # A "new 52-week high" = today's close exceeds the highest close of the
+    # preceding `high_lookback` sessions (today excluded). We then count how
+    # many such days occurred over the last `count_window` sessions.
+    high_lookback: int = 252        # ~52 weeks of trading days
+    count_window: int = 252         # count new highs over the past year
     use_intraday_highs: bool = False  # True -> compare High vs prior Highs
 
     # --- Exit metric --------------------------------------------------------
@@ -51,12 +52,27 @@ class Config:
     # --- Data fetching ------------------------------------------------------
     # "yahoo-direct" needs only requests; "yfinance" pulls in pandas + numpy.
     provider: str = "yahoo-direct"
-    history_days: int = 420         # calendar days pulled on a cold start
+    # Must cover high_lookback + count_window = 504 trading days, which is
+    # ~706 calendar days before holidays. The buffer absorbs those.
+    history_days: int = 780
     batch_size: int = 250           # progress-reporting granularity
     max_workers: int = 4
     request_pause: float = 0.5      # minimum seconds between requests, shared
     max_retries: int = 3
     refresh_days: int = 10          # incremental top-up window
+
+    # --- Fundamentals -------------------------------------------------------
+    # Forward P/E, market cap, PEG and analyst price targets come from Yahoo's
+    # quoteSummary endpoint, which is per-symbol and needs crumb auth. They are
+    # fetched only for symbols that already passed the liquidity screen.
+    fetch_fundamentals: bool = True
+    # ~8 requests/sec overall, the same pacing the chart endpoint tolerated
+    # across the full universe.
+    fundamentals_workers: int = 4
+    fundamentals_pause: float = 0.5
+    # If a symbol's fundamentals fetch fails, reuse the cached copy until it is
+    # this many days old, then show it as unavailable rather than misleading.
+    fundamentals_max_age_days: int = 7
 
     # --- Output -------------------------------------------------------------
     # Rows written to latest.json. Anything passing liquidity is included so the
@@ -71,6 +87,17 @@ class Config:
     def min_bars(self) -> int:
         """Minimum sessions before we will report on a symbol at all."""
         return max(self.sma_window, self.high_lookback) + 5
+
+    def lookback_signature(self) -> str:
+        """Identifies the history depth this config needs.
+
+        Stored alongside the price cache. When it changes -- because the
+        lookback or counting window was widened -- the next run knows it must
+        backfill deeper history instead of trusting a cache that no longer
+        reaches far enough back.
+        """
+        return "%d:%d:%d" % (self.history_days, self.high_lookback,
+                             self.count_window)
 
     def to_dict(self) -> dict:
         return asdict(self)

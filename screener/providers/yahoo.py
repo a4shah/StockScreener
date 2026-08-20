@@ -165,6 +165,27 @@ class YahooProvider:
         bars.sort(key=lambda b: b.date)
         return bars
 
+    # ----------------------------------------------------------- fundamentals
+    def fetch_fundamentals(
+        self,
+        symbols: list[str],
+        pause: float = 0.5,
+        workers: int = 4,
+    ) -> dict[str, dict]:
+        """Delegate to the direct provider's quoteSummary implementation.
+
+        That path needs only `requests`, and reusing it avoids maintaining a
+        second parser against yfinance's differently-shaped `.info` dict.
+        """
+        from .yahoo_direct import YahooDirectProvider
+
+        return YahooDirectProvider(
+            batch_size=self.batch_size,
+            max_workers=workers,
+            pause=pause,
+            max_retries=self.max_retries,
+        ).fetch_fundamentals(symbols, pause=pause, workers=workers)
+
     # --------------------------------------------------------------------- fx
     def fx_rate(self, pair: str) -> float | None:
         import yfinance as yf

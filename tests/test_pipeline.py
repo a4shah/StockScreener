@@ -16,7 +16,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from screener.config import Config  # noqa: E402
 from screener.metrics import Bar  # noqa: E402
-from screener.run import build_rows, fetch_into_store, plan_fetch  # noqa: E402
+from screener.run import (  # noqa: E402
+    attach_fundamentals,
+    build_rows,
+    fetch_into_store,
+    plan_fetch,
+)
 from screener.store import PriceStore  # noqa: E402
 from screener.universe import Security, _looks_like_common_stock, _to_yahoo_ca, _to_yahoo_us  # noqa: E402
 
@@ -193,26 +198,27 @@ class TestBuildRows(unittest.TestCase):
         self.cfg = Config()
         self.end = date.today()
 
+        # Series run 600 bars so they span the full 252 + 252 window.
         # WINNER: strong uptrend, liquid -> many new highs, above SMA
         self.store.upsert("WINNER", series(
-            [10.0 + i * 0.5 for i in range(300)], 2_000_000, self.end))
+            [10.0 + i * 0.5 for i in range(600)], 2_000_000, self.end))
         # FADER: rose then rolled over -> new highs earlier, now below SMA
-        fader = [10.0 + i * 0.5 for i in range(180)] + \
-                [100.0 - i * 0.4 for i in range(120)]
+        fader = [10.0 + i * 0.5 for i in range(450)] + \
+                [234.5 - i * 0.8 for i in range(150)]
         self.store.upsert("FADER", series(fader, 2_000_000, self.end))
         # FLAT: no new highs
-        self.store.upsert("FLAT", series([50.0] * 300, 2_000_000, self.end))
+        self.store.upsert("FLAT", series([50.0] * 600, 2_000_000, self.end))
         # PENNY: uptrend but under $5
         self.store.upsert("PENNY", series(
-            [0.5 + i * 0.001 for i in range(300)], 5_000_000, self.end))
+            [0.5 + i * 0.001 for i in range(600)], 5_000_000, self.end))
         # THIN: uptrend but illiquid
         self.store.upsert("THIN", series(
-            [10.0 + i * 0.5 for i in range(300)], 1_000, self.end))
+            [10.0 + i * 0.5 for i in range(600)], 1_000, self.end))
         # SHORT: not enough history
         self.store.upsert("SHORT", series([10.0] * 40, 2_000_000, self.end))
         # DEAD: good series but stopped printing months ago
         self.store.upsert("DEAD", series(
-            [10.0 + i * 0.5 for i in range(300)], 2_000_000,
+            [10.0 + i * 0.5 for i in range(600)], 2_000_000,
             self.end - timedelta(days=90)))
 
         self.securities = {
@@ -248,7 +254,7 @@ class TestBuildRows(unittest.TestCase):
     def test_winner_shape(self):
         rows, _ = self.rows()
         w = next(r for r in rows if r["symbol"] == "WINNER")
-        self.assertEqual(w["new_high_count"], 120)
+        self.assertEqual(w["new_high_count"], 252)
         self.assertTrue(w["above_sma"])
         self.assertTrue(w["complete"])
         self.assertEqual(w["days_since_new_high"], 0)
@@ -271,7 +277,7 @@ class TestBuildRows(unittest.TestCase):
     def test_currency_conversion_gates_on_usd(self):
         # A CAD name at C$6 is under US$5 once converted at 0.72.
         self.store.upsert("CAD.TO", series(
-            [6.0 + i * 0.001 for i in range(300)], 2_000_000, self.end))
+            [6.0 + i * 0.001 for i in range(600)], 2_000_000, self.end))
         secs = dict(self.securities)
         secs["CAD.TO"] = Security("CAD.TO", "Cad Co", "TSX", "CA", "CAD")
 
@@ -302,6 +308,117 @@ class TestUniverseHelpers(unittest.TestCase):
         self.assertFalse(_looks_like_common_stock("Acme Corp Warrant", cfg))
         self.assertFalse(_looks_like_common_stock("iShares Core S&P 500", cfg))
         self.assertFalse(_looks_like_common_stock("Big Bank 6% Notes due 2030", cfg))
+
+
+class TestAttachFundamentals(unittest.TestCase):
+    """Folding Yahoo fundamentals onto screened rows, including currency edges."""
+
+    def setUp(self):
+        self.cfg = Config()
+        self.today = date(2026, 8, 20)
+        self.fresh = self.today.isoformat()
+        self.fx = {"USDUSD": 1.0, "CADUSD": 0.72}
+
+    def row(self, symbol="AAA", price=100.0, currency="USD"):
+        return {"symbol": symbol, "price": price, "currency": currency}
+
+    def fund(self, **kw):
+        base = {"as_of": self.fresh, "forward_pe": 20.0, "trailing_pe": 25.0,
+                "peg": 1.5, "market_cap": 1e9, "target_mean": 130.0,
+                "analysts": 12, "currency": "USD"}
+        base.update(kw)
+        return base
+
+    def test_gain_to_target_is_a_percentage(self):
+        rows = [self.row(price=100.0)]
+        stats = attach_fundamentals(
+            rows, {"AAA": self.fund(target_mean=130.0)}, self.fx, self.cfg, self.today)
+        self.assertAlmostEqual(rows[0]["gain_to_target"], 30.0)
+        self.assertEqual(stats["with_target"], 1)
+
+    def test_downside_target_is_negative(self):
+        rows = [self.row(price=100.0)]
+        attach_fundamentals(
+            rows, {"AAA": self.fund(target_mean=80.0)}, self.fx, self.cfg, self.today)
+        self.assertAlmostEqual(rows[0]["gain_to_target"], -20.0)
+
+    def test_fields_are_copied_through(self):
+        rows = [self.row()]
+        attach_fundamentals(rows, {"AAA": self.fund()}, self.fx, self.cfg, self.today)
+        r = rows[0]
+        self.assertEqual(r["forward_pe"], 20.0)
+        self.assertEqual(r["peg"], 1.5)
+        self.assertEqual(r["market_cap"], 1e9)
+        self.assertEqual(r["analysts"], 12)
+
+    def test_missing_target_leaves_no_gain(self):
+        rows = [self.row()]
+        stats = attach_fundamentals(
+            rows, {"AAA": self.fund(target_mean=None)}, self.fx, self.cfg, self.today)
+        self.assertNotIn("gain_to_target", rows[0])
+        self.assertEqual(stats["with_target"], 0)
+        self.assertEqual(stats["with_fundamentals"], 1)
+
+    def test_symbol_without_fundamentals_is_untouched(self):
+        rows = [self.row()]
+        stats = attach_fundamentals(rows, {}, self.fx, self.cfg, self.today)
+        self.assertNotIn("forward_pe", rows[0])
+        self.assertEqual(stats["with_fundamentals"], 0)
+
+    def test_stale_fundamentals_are_dropped(self):
+        old = (self.today - timedelta(days=30)).isoformat()
+        rows = [self.row()]
+        stats = attach_fundamentals(
+            rows, {"AAA": self.fund(as_of=old)}, self.fx, self.cfg, self.today)
+        self.assertNotIn("forward_pe", rows[0],
+                         "a month-old price target must not be shown as current")
+        self.assertEqual(stats["dropped_stale"], 1)
+
+    def test_cad_listing_uses_cad_target_directly(self):
+        rows = [self.row(symbol="RY.TO", price=200.0, currency="CAD")]
+        attach_fundamentals(
+            rows, {"RY.TO": self.fund(target_mean=240.0, market_cap=1e9,
+                                      currency="CAD")},
+            self.fx, self.cfg, self.today)
+        self.assertAlmostEqual(rows[0]["gain_to_target"], 20.0)
+        self.assertAlmostEqual(rows[0]["market_cap"], 1e9)
+        self.assertAlmostEqual(rows[0]["market_cap_usd"], 7.2e8)
+
+    def test_currency_mismatch_is_converted(self):
+        # CAD listing whose financials Yahoo reports in USD.
+        rows = [self.row(symbol="XX.TO", price=100.0, currency="CAD")]
+        attach_fundamentals(
+            rows, {"XX.TO": self.fund(target_mean=72.0, currency="USD")},
+            self.fx, self.cfg, self.today)
+        # US$72 -> C$100, i.e. flat against a C$100 price.
+        self.assertAlmostEqual(rows[0]["target_mean"], 100.0)
+        self.assertAlmostEqual(rows[0]["gain_to_target"], 0.0)
+
+    def test_unconvertible_currency_is_dropped_not_guessed(self):
+        rows = [self.row(symbol="XX.TO", price=100.0, currency="CAD")]
+        stats = attach_fundamentals(
+            rows, {"XX.TO": self.fund(target_mean=90.0, currency="GBP")},
+            self.fx, self.cfg, self.today)
+        self.assertIsNone(rows[0]["target_mean"])
+        self.assertNotIn("gain_to_target", rows[0])
+        self.assertEqual(stats["currency_mismatch"], 1)
+
+
+class TestLookbackSignature(unittest.TestCase):
+    def test_signature_changes_with_the_window(self):
+        a = Config()
+        b = Config()
+        self.assertEqual(a.lookback_signature(), b.lookback_signature())
+        b.count_window = 120
+        self.assertNotEqual(a.lookback_signature(), b.lookback_signature())
+
+    def test_default_windows_are_52_week(self):
+        cfg = Config()
+        self.assertEqual(cfg.high_lookback, 252)
+        self.assertEqual(cfg.count_window, 252)
+        self.assertEqual(cfg.bars_required(), 504)
+        # history_days must cover 504 trading days of calendar time.
+        self.assertGreaterEqual(cfg.history_days, 504 * 7 / 5)
 
 
 if __name__ == "__main__":

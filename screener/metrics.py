@@ -49,7 +49,7 @@ def new_high_flags(values: list[float], lookback: int) -> list[bool]:
     """True on bars whose value strictly exceeds the prior `lookback` bars.
 
     The current bar is excluded from its own comparison window, so the flag
-    means "higher than anything in the preceding six months".
+    means "higher than anything in the preceding 52 weeks".
     """
     prior_max = sliding_window_max(values, lookback)
     flags = [False] * len(values)
@@ -107,8 +107,8 @@ def _pct_return(closes: list[float], lookback: int) -> float | None:
 def compute_metrics(
     bars: list[Bar],
     *,
-    high_lookback: int = 126,
-    count_window: int = 120,
+    high_lookback: int = 252,
+    count_window: int = 252,
     sma_window: int = 100,
     adv_window: int = 20,
     use_intraday_highs: bool = False,
@@ -116,7 +116,7 @@ def compute_metrics(
     """Compute every screening metric for one symbol.
 
     Returns None when there is not enough history to form the SMA or the
-    six-month high window.
+    52-week high window.
     """
     if not bars:
         return None

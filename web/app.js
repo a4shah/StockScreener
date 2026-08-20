@@ -28,6 +28,7 @@
   function compact(v) {
     if (v === null || v === undefined || isNaN(v)) return "–";
     var a = Math.abs(v);
+    if (a >= 1e12) return (v / 1e12).toFixed(2) + "T";
     if (a >= 1e9) return (v / 1e9).toFixed(1) + "B";
     if (a >= 1e6) return (v / 1e6).toFixed(1) + "M";
     if (a >= 1e3) return (v / 1e3).toFixed(0) + "K";
@@ -82,7 +83,7 @@
         return num(r.price, 2) + (r.currency === "CAD" ? " C$" : "");
       } },
     { key: "new_high_count", label: "New Highs", title:
-        "Days in the last 120 sessions that closed at a new 6-month high",
+        "Days in the last 252 sessions that closed at a new 52-week high",
       cell: function (r) {
         var max = state.maxCount || 1;
         var w = Math.max(2, Math.round((r.new_high_count / max) * 100));
@@ -91,7 +92,7 @@
                (r.complete ? "" : "*") + "</span></div>";
       } },
     { key: "days_since_new_high", label: "Last High",
-      title: "Trading days since the most recent new 6-month high",
+      title: "Trading days since the most recent new 52-week high",
       cell: function (r) {
         return r.days_since_new_high === null ? "–"
              : r.days_since_new_high + "d";
@@ -127,7 +128,29 @@
     { key: "avg_volume", label: "ADV 20d", cell: function (r) {
         return compact(r.avg_volume);
       } },
-    { key: "spark", label: "6-mo Trend", sortable: false, cell: function (r) {
+    { key: "market_cap_usd", label: "Mkt Cap",
+      title: "Market capitalisation, converted to USD so US and Canadian " +
+             "listings sort against each other",
+      cell: function (r) { return compact(r.market_cap_usd); } },
+    { key: "forward_pe", label: "Fwd P/E",
+      title: "Forward price/earnings (Yahoo Finance)",
+      cell: function (r) { return num(r.forward_pe, 1); } },
+    { key: "peg", label: "PEG", cls: "col-opt",
+      title: "Price/earnings-to-growth (Yahoo Finance)",
+      cell: function (r) { return num(r.peg, 2); } },
+    { key: "target_mean", label: "Target",
+      title: "Mean 1-year analyst price target, in the listing's own currency",
+      cell: function (r) {
+        if (r.target_mean === null || r.target_mean === undefined) return "–";
+        return num(r.target_mean, 2) + (r.currency === "CAD" ? " C$" : "");
+      } },
+    { key: "gain_to_target", label: "To Target",
+      title: "Price target divided by current price, minus one",
+      cell: function (r) {
+        return '<span class="' + signClass(r.gain_to_target) + '">' +
+               pct(r.gain_to_target) + "</span>";
+      } },
+    { key: "spark", label: "1y Trend", sortable: false, cell: function (r) {
         return sparkSVG(r.spark);
       } }
   ];
@@ -280,10 +303,13 @@
       compact(c.min_avg_volume) + " shares. <strong>New Highs</strong> counts " +
       "sessions in the last " + c.count_window + " trading days that closed above " +
       "every close of the preceding " + c.high_lookback +
-      " sessions (~6 months). <strong>100d SMA</strong> is the exit metric. " +
+      " sessions (~52 weeks). <strong>100d SMA</strong> is the exit metric. " +
       "An asterisk marks names with less than " +
       (c.high_lookback + c.count_window) + " sessions of history, " +
-      "so their count is measured over a shorter window.";
+      "so their count is measured over a shorter window. " +
+      "<strong>Mkt Cap, Fwd P/E, PEG and Target</strong> come from Yahoo " +
+      "Finance; To Target is the mean 1-year analyst target against the " +
+      "price shown here.";
 
     document.getElementById("minhighs").max =
       String(Math.max(10, state.maxCount));
@@ -295,7 +321,9 @@
                 "avg_volume", "new_high_count", "days_since_new_high",
                 "last_new_high_date", "sma", "above_sma", "pct_vs_sma",
                 "days_above_sma", "ret_1m", "ret_3m", "ret_6m",
-                "pct_off_52w_high", "last_date"];
+                "pct_off_52w_high", "market_cap", "market_cap_usd",
+                "forward_pe", "trailing_pe", "peg", "target_mean",
+                "gain_to_target", "analysts", "last_date"];
     var lines = [cols.join(",")];
     state.view.forEach(function (r) {
       lines.push(cols.map(function (c) {

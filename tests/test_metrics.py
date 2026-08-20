@@ -92,16 +92,16 @@ class TestNewHighFlags(unittest.TestCase):
 
 class TestComputeMetrics(unittest.TestCase):
     def test_rising_series_full_house(self):
-        closes = [100.0 + i for i in range(300)]
+        closes = [100.0 + i for i in range(600)]   # > 252 + 252, so complete
         m = compute_metrics(make_bars(closes))
         self.assertIsNotNone(m)
-        self.assertEqual(m.new_high_count, 120)       # every bar in the window
+        self.assertEqual(m.new_high_count, 252)      # every bar in the window
         self.assertTrue(m.new_high_count_complete)
         self.assertEqual(m.days_since_new_high, 0)
-        self.assertAlmostEqual(m.sma, 349.5)          # mean of closes[200:300]
+        self.assertAlmostEqual(m.sma, 649.5)         # mean of closes[500:600]
         self.assertTrue(m.above_sma)
-        self.assertAlmostEqual(m.price, 399.0)
-        self.assertEqual(m.bars, 300)
+        self.assertAlmostEqual(m.price, 699.0)
+        self.assertEqual(m.bars, 600)
 
     def test_flat_series_is_not_momentum(self):
         m = compute_metrics(make_bars([50.0] * 300))
@@ -130,18 +130,18 @@ class TestComputeMetrics(unittest.TestCase):
         self.assertEqual(m30.new_high_count, 30)
 
     def test_incomplete_flag_when_history_is_short(self):
-        closes = [100.0 + i for i in range(200)]   # < 126 + 120
+        closes = [100.0 + i for i in range(300)]   # < 252 + 252
         m = compute_metrics(make_bars(closes))
         self.assertFalse(m.new_high_count_complete)
 
     def test_days_since_new_high_counts_back(self):
-        closes = [50.0] * 200 + [60.0] + [55.0] * 10
+        closes = [50.0] * 300 + [60.0] + [55.0] * 10
         m = compute_metrics(make_bars(closes))
         self.assertEqual(m.days_since_new_high, 10)
 
     def test_intraday_high_mode_uses_highs(self):
         bars = make_bars([50.0] * 300)
-        bars[250].high = 99.0          # intraday spike, close unchanged
+        bars[280].high = 99.0          # intraday spike, close unchanged
         by_close = compute_metrics(bars, use_intraday_highs=False)
         by_high = compute_metrics(bars, use_intraday_highs=True)
         self.assertEqual(by_close.new_high_count, 0)
@@ -156,7 +156,7 @@ class TestComputeMetrics(unittest.TestCase):
         self.assertAlmostEqual(m.avg_dollar_volume, 50_000.0)
 
     def test_returns_are_percentages(self):
-        closes = [100.0] * 200 + [110.0] * 21
+        closes = [100.0] * 300 + [110.0] * 21
         m = compute_metrics(make_bars(closes))
         self.assertAlmostEqual(m.ret_1m, 10.0, places=6)
 

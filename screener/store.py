@@ -35,7 +35,30 @@ CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT
 );
+
+-- Forward P/E, market cap, PEG and analyst targets. Kept in the same cache so
+-- a failed refresh can fall back to the previous day's values instead of
+-- blanking the columns.
+CREATE TABLE IF NOT EXISTS fundamentals (
+    symbol       TEXT PRIMARY KEY,
+    as_of        TEXT NOT NULL,
+    forward_pe   REAL,
+    trailing_pe  REAL,
+    peg          REAL,
+    market_cap   REAL,
+    target_mean  REAL,
+    target_high  REAL,
+    target_low   REAL,
+    analysts     INTEGER,
+    quote_price  REAL,
+    currency     TEXT
+);
 """
+
+FUNDAMENTAL_FIELDS = (
+    "forward_pe", "trailing_pe", "peg", "market_cap", "target_mean",
+    "target_high", "target_low", "analysts", "quote_price", "currency",
+)
 
 
 class PriceStore:
@@ -126,12 +149,63 @@ class PriceStore:
             )
         }
 
+    def first_dates(self) -> dict[str, str]:
+        """Oldest cached bar date per symbol.
+
+        Used to detect when the configured lookback has grown beyond what the
+        cache actually holds, which otherwise silently produces short counts.
+        """
+        return {
+            sym: first for sym, first in self.conn.execute(
+                "SELECT symbol, MIN(date) FROM bars GROUP BY symbol"
+            )
+        }
+
     def bar_counts(self) -> dict[str, int]:
         return {
             sym: n for sym, n in self.conn.execute(
                 "SELECT symbol, COUNT(*) FROM bars GROUP BY symbol"
             )
         }
+
+    # ----------------------------------------------------------- fundamentals
+    def upsert_fundamentals(self, data: dict[str, dict]) -> int:
+        rows = [
+            (sym, f.get("as_of") or "", f.get("forward_pe"), f.get("trailing_pe"),
+             f.get("peg"), f.get("market_cap"), f.get("target_mean"),
+             f.get("target_high"), f.get("target_low"), f.get("analysts"),
+             f.get("quote_price"), f.get("currency"))
+            for sym, f in data.items()
+        ]
+        if not rows:
+            return 0
+        with self._tx() as conn:
+            conn.executemany(
+                "INSERT INTO fundamentals (symbol, as_of, forward_pe, trailing_pe,"
+                " peg, market_cap, target_mean, target_high, target_low, analysts,"
+                " quote_price, currency)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
+                " ON CONFLICT(symbol) DO UPDATE SET"
+                "   as_of=excluded.as_of, forward_pe=excluded.forward_pe,"
+                "   trailing_pe=excluded.trailing_pe, peg=excluded.peg,"
+                "   market_cap=excluded.market_cap, target_mean=excluded.target_mean,"
+                "   target_high=excluded.target_high, target_low=excluded.target_low,"
+                "   analysts=excluded.analysts, quote_price=excluded.quote_price,"
+                "   currency=excluded.currency",
+                rows,
+            )
+        return len(rows)
+
+    def load_fundamentals(self) -> dict[str, dict]:
+        cur = self.conn.execute(
+            "SELECT symbol, as_of, forward_pe, trailing_pe, peg, market_cap,"
+            " target_mean, target_high, target_low, analysts, quote_price,"
+            " currency FROM fundamentals"
+        )
+        out: dict[str, dict] = {}
+        for row in cur:
+            out[row[0]] = dict(zip(("as_of",) + FUNDAMENTAL_FIELDS, row[1:]))
+        return out
 
     def load(self, symbol: str) -> list[Bar]:
         cur = self.conn.execute(
@@ -175,6 +249,10 @@ class PriceStore:
                     "DELETE FROM bars WHERE symbol IN (%s)" % placeholders, chunk
                 )
                 total += cur.rowcount
+                conn.execute(
+                    "DELETE FROM fundamentals WHERE symbol IN (%s)" % placeholders,
+                    chunk,
+                )
         return total
 
     def vacuum(self) -> None:

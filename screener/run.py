@@ -52,7 +52,13 @@ def plan_fetch(
     today: date,
     full_refresh: bool,
 ) -> tuple[list[str], list[str]]:
-    """Split the universe into cold-start symbols and incremental top-ups."""
+    """Split the universe into cold-start symbols and incremental top-ups.
+
+    Widening the lookback windows is handled by the caller via the cache's
+    lookback signature, which forces `full_refresh` exactly once. Checking each
+    symbol's earliest bar instead would re-fetch every recent IPO forever, since
+    their history legitimately starts after the window wants.
+    """
     cold: list[str] = []
     warm: list[str] = []
     cold_cutoff = (today - timedelta(days=cfg.refresh_days * 4)).isoformat()
@@ -115,6 +121,85 @@ def fetch_into_store(
         total += _fetch_group(provider, store, warm, start, today,
                               "Incremental", chunk)
     return total
+
+
+# -------------------------------------------------------------- fundamentals
+def attach_fundamentals(
+    rows: list[dict],
+    cached: dict[str, dict],
+    fx: dict[str, float],
+    cfg: Config,
+    today: date,
+) -> dict:
+    """Fold cached fundamentals onto the screened rows and derive the target gap.
+
+    Values are quoted in the listing's own currency, so a CAD name's target is
+    compared against its CAD price. Market cap is additionally converted to USD
+    so a single sort is meaningful across both markets.
+    """
+    stale_cutoff = (today - timedelta(days=cfg.fundamentals_max_age_days)).isoformat()
+    stats = {"with_fundamentals": 0, "with_target": 0, "dropped_stale": 0,
+             "currency_mismatch": 0}
+
+    for row in rows:
+        f = cached.get(row["symbol"])
+        if not f:
+            continue
+        if (f.get("as_of") or "") < stale_cutoff:
+            # Better to show nothing than a price target from weeks ago.
+            stats["dropped_stale"] += 1
+            continue
+
+        target = f.get("target_mean")
+        market_cap = f.get("market_cap")
+        got_ccy = (f.get("currency") or "").upper()
+        want_ccy = row["currency"]
+
+        if target is not None and got_ccy and got_ccy != want_ccy:
+            # Yahoo occasionally quotes a listing's financials in a different
+            # currency than its price. Convert when we can, drop when we cannot,
+            # because an unconverted target silently corrupts the upside column.
+            src = fx.get("%sUSD" % got_ccy)
+            dst = fx.get("%sUSD" % want_ccy)
+            if src and dst:
+                target = target * (src / dst)
+                if market_cap is not None:
+                    market_cap = market_cap * (src / dst)
+            else:
+                stats["currency_mismatch"] += 1
+                target = None
+                market_cap = None
+
+        stats["with_fundamentals"] += 1
+        row["forward_pe"] = _round(f.get("forward_pe"), 2)
+        row["trailing_pe"] = _round(f.get("trailing_pe"), 2)
+        row["peg"] = _round(f.get("peg"), 2)
+        row["market_cap"] = _round(market_cap, 0)
+        row["market_cap_usd"] = _round(
+            market_cap * fx.get("%sUSD" % want_ccy, 1.0) if market_cap else None, 0)
+        row["target_mean"] = _round(target, 2)
+        row["analysts"] = f.get("analysts")
+
+        # Gain to price target. Derived from the *rounded* target and price --
+        # the same numbers the table displays -- so the column reconciles
+        # exactly against the Target and Price cells rather than being off by
+        # a rounding step on low-priced names.
+        shown_target, shown_price = row["target_mean"], row["price"]
+        if shown_target and shown_price:
+            gain = (shown_target / shown_price - 1.0) * 100.0
+            row["gain_to_target"] = round(gain, 2)
+            stats["with_target"] += 1
+
+    return stats
+
+
+def _round(value, digits: int):
+    if value is None:
+        return None
+    try:
+        return round(float(value), digits) if digits else round(float(value))
+    except (TypeError, ValueError):
+        return None
 
 
 # ------------------------------------------------------------------- compute
@@ -246,7 +331,9 @@ def write_outputs(rows: list[dict], stats: dict, cfg: Config,
         "symbol", "name", "exchange", "country", "currency", "price", "price_usd",
         "avg_volume", "new_high_count", "complete", "days_since_new_high",
         "last_new_high_date", "sma", "above_sma", "pct_vs_sma", "days_above_sma",
-        "high_52w", "pct_off_52w_high", "ret_1m", "ret_3m", "ret_6m", "last_date",
+        "high_52w", "pct_off_52w_high", "ret_1m", "ret_3m", "ret_6m",
+        "market_cap", "market_cap_usd", "forward_pe", "trailing_pe", "peg",
+        "target_mean", "gain_to_target", "analysts", "last_date",
     ]
     out_csv = DATA_DIR / "latest.csv"
     with out_csv.open("w", newline="", encoding="utf-8") as fh:
@@ -301,19 +388,39 @@ def main(argv: list[str] | None = None) -> int:
         provider = get_provider(args.provider or cfg.provider, cfg)
 
         # --- fetch --------------------------------------------------------
+        signature = cfg.lookback_signature()
+        cached_signature = store.get_meta("lookback_signature")
+        full_refresh = args.full_refresh
+        # A missing signature means the cache predates this check, so its depth
+        # is unknown and must be assumed insufficient. On an empty cache the
+        # forced refresh is a no-op, since every symbol is cold anyway.
+        if cached_signature != signature:
+            log.warning(
+                "Cache lookback signature %s != %s: backfilling deeper history",
+                cached_signature or "(none)", signature,
+            )
+            full_refresh = True
+
         if not args.skip_fetch:
             cold, warm = plan_fetch(
                 list(securities), store.last_dates(), store.bar_counts(),
-                cfg, today, args.full_refresh,
+                cfg, today, full_refresh,
             )
             log.info("Fetch plan: %d cold, %d incremental", len(cold), len(warm))
             fetch_into_store(provider, store, cold, warm, cfg, today)
             store.set_meta("last_fetch", datetime.now(timezone.utc).isoformat())
+            store.set_meta("lookback_signature", signature)
         else:
             log.info("--skip-fetch: computing from cache only")
 
         # --- housekeeping -------------------------------------------------
-        if not args.no_prune:
+        # --symbols/--limit deliberately screen a subset, so everything else in
+        # the cache would look delisted. Pruning there would throw away the
+        # whole universe's history to satisfy a smoke test.
+        partial = bool(args.symbols or args.limit)
+        if partial and not args.no_prune:
+            log.info("Partial universe: skipping prune to protect the cache")
+        if not args.no_prune and not partial:
             cutoff = (today - timedelta(days=cfg.history_days + 30)).isoformat()
             removed = store.prune_before(cutoff)
             gone = set(store.last_dates()) - set(securities)
@@ -337,6 +444,32 @@ def main(argv: list[str] | None = None) -> int:
         if not rows:
             log.error("No rows passed the screen -- refusing to overwrite outputs.")
             return 3
+
+        # --- fundamentals -------------------------------------------------
+        # Deliberately after the screen: only the ~2k names that survived the
+        # liquidity filter need a quoteSummary call, not the whole universe.
+        if cfg.fetch_fundamentals and not args.skip_fetch:
+            fetcher = getattr(provider, "fetch_fundamentals", None)
+            if fetcher is None:
+                log.warning("Provider %s has no fundamentals support", provider.name)
+            else:
+                log.info("Fundamentals: fetching for %d screened symbols", len(rows))
+                fresh = fetcher(
+                    [r["symbol"] for r in rows],
+                    pause=cfg.fundamentals_pause,
+                    workers=cfg.fundamentals_workers,
+                )
+                stamp = today.isoformat()
+                for f in fresh.values():
+                    f["as_of"] = stamp
+                store.upsert_fundamentals(fresh)
+                log.info("Fundamentals: stored %d symbols", len(fresh))
+
+        if cfg.fetch_fundamentals:
+            fstats = attach_fundamentals(
+                rows, store.load_fundamentals(), fx, cfg, today)
+            stats.update(fstats)
+            log.info("Fundamentals: %s", fstats)
 
         write_outputs(rows, stats, cfg, fx, provider.name, time.time() - started)
     finally:

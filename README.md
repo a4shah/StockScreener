@@ -1,11 +1,11 @@
 # New Highs Momentum Screener
 
 A daily stock screener for US and Canadian equities that ranks names by how
-persistently they have been making new 6-month highs, and flags whether each one
+persistently they have been making new 52-week highs, and flags whether each one
 is still holding its 100-day SMA.
 
 The premise: stocks that make new highs *repeatedly* tend to keep going. One
-breakout is noise; 40 new-high days in six months is a trend. The 100-day SMA is
+breakout is noise; 70 new-high days in a year is a trend. The 100-day SMA is
 the exit metric — a leader that loses it has changed character.
 
 **This is a research tool, not investment advice.**
@@ -18,7 +18,8 @@ the exit metric — a leader that loses it has changed character.
 |---|---|
 | **Universe** | US common stocks (Nasdaq, NYSE, NYSE American, Cboe, IEX) + Canadian (TSX, TSX Venture). ETFs, warrants, units, rights and preferreds excluded. ~8,300 symbols. |
 | **Liquidity** | Price **> $5.00** and 20-day average volume **> 500,000** shares. |
-| **Momentum** | **New Highs** = the number of sessions in the last **120 trading days** whose close exceeded *every* close of the preceding **126 sessions** (~6 months). |
+| **Momentum** | **New Highs** = the number of sessions in the last **252 trading days** (~1 year) whose close exceeded *every* close of the preceding **252 sessions** (~52 weeks). |
+| **Fundamentals** | Market cap, forward P/E, PEG and the mean 1-year analyst price target, pulled from Yahoo Finance for every name that clears the liquidity screen. |
 | **Exit metric** | 100-day simple moving average. |
 | **Status** | Whether the latest close is **above** or **below** that SMA. |
 
@@ -27,12 +28,12 @@ Notes on the definitions:
 - **Strictly greater.** A close equal to the prior high is not a new high, and a
   price of exactly $5.00 or volume of exactly 500,000 fails the liquidity screen.
 - **The current bar is excluded from its own lookback**, so "new high" means
-  higher than anything in the preceding six months.
+  higher than anything in the preceding 52 weeks.
 - **Trading days, not calendar days.** All windows count bars.
 - **Split-adjusted, not dividend-adjusted.** The raw close is used rather than
   the adjusted close, deliberately: a new high should mean the price actually
   printed a new high, not that it would have with dividends reinvested.
-- Names with fewer than 246 sessions of history (126 + 120) still get scored, but
+- Names with fewer than 504 sessions of history (252 + 252) still get scored, but
   over a shorter window; the UI marks them with an asterisk.
 - Canadian prices are in CAD. By default the $5 floor is applied in the local
   currency — see `price_filter_currency` below to apply it in USD instead.
@@ -41,7 +42,16 @@ Notes on the definitions:
 
 `Last High` (trading days since the most recent new high), `vs SMA` (% above or
 below), `Held` (consecutive sessions on the current side of the SMA), 1M/3M/6M
-returns, `% off 52-week high`, 20-day average volume, and a 6-month sparkline.
+returns, `% off 52-week high`, 20-day average volume, and a 1-year sparkline.
+
+From Yahoo Finance: `Mkt Cap`, `Fwd P/E`, `PEG`, `Target` (mean 1-year analyst
+price target) and `To Target` = `Target / Price - 1`, as a percentage.
+
+Two currency notes on those. `Target` is in the listing's own currency, so a TSX
+name is compared against its CAD price and `To Target` is directly checkable
+against the `Price` column. `Mkt Cap` is the one column converted to USD, so
+that sorting it ranks US and Canadian names against each other rather than
+interleaving two currencies; the raw figure is in `market_cap` in the CSV.
 
 ---
 
@@ -119,7 +129,7 @@ creating `screener.json` in the repo root:
 {
   "min_price": 10.0,
   "min_avg_volume": 1000000,
-  "high_lookback": 252,
+  "high_lookback": 126,
   "count_window": 120,
   "sma_window": 200,
   "include_tsxv": false,
@@ -135,8 +145,10 @@ Settings worth knowing:
 |---|---|---|
 | `provider` | `"yahoo-direct"` | `"yfinance"` switches to the pandas-based adapter. |
 | `max_workers` / `request_pause` | `4` / `0.5` | Concurrency, and the pause each worker takes between requests. Together they set the global rate: `max_workers / request_pause`, so the defaults are ~8 requests/sec (measured ~5 symbols/sec end to end). Pushing this up risks HTTP 429; the client detects that and slows itself down automatically. |
-| `high_lookback` | `126` | Lookback defining a "new high". Set `252` for 52-week highs. |
-| `count_window` | `120` | How far back new-high days are counted. |
+| `high_lookback` | `252` | Lookback defining a "new high". Set `126` for 6-month highs. |
+| `count_window` | `252` | How far back new-high days are counted. |
+| `history_days` | `780` | Calendar days pulled on a cold start. Must cover `high_lookback + count_window` trading days; the screener backfills automatically if you widen either window. |
+| `fetch_fundamentals` | `true` | Set `false` to skip the Yahoo fundamentals pass and drop those five columns. |
 | `sma_window` | `100` | The exit moving average. |
 | `use_intraday_highs` | `false` | Compare intraday highs instead of closes. Noisier. |
 | `include_tsxv` | `true` | TSX Venture adds ~1,400 mostly illiquid names. Setting this `false` roughly halves Canadian fetch time. |

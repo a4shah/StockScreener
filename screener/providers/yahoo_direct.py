@@ -25,6 +25,12 @@ log = logging.getLogger(__name__)
 
 HOSTS = ("https://query1.finance.yahoo.com", "https://query2.finance.yahoo.com")
 CHART = "%s/v8/finance/chart/%s"
+QUOTE_SUMMARY = "%s/v10/finance/quoteSummary/%s"
+GETCRUMB = "https://query2.finance.yahoo.com/v1/test/getcrumb"
+# This host answers 404 but is the one that still hands out the A1/A3 session
+# cookie the crumb is bound to; the finance.yahoo.com pages set no cookies.
+COOKIE_SEED = "https://fc.yahoo.com/"
+SUMMARY_MODULES = "price,summaryDetail,defaultKeyStatistics,financialData"
 
 HEADERS = {
     "User-Agent": (
@@ -91,6 +97,11 @@ class YahooDirectProvider:
         # requests per second no matter how many workers were configured.
         self.throttle = _Throttle(max(0.0, pause) / self.max_workers)
         self._local = threading.local()
+        # quoteSummary requires a crumb tied to a session cookie; both are
+        # obtained once and shared by every worker thread.
+        self._crumb: str | None = None
+        self._cookies: dict[str, str] = {}
+        self._auth_lock = threading.Lock()
 
     # ---------------------------------------------------------------- session
     def _session(self):
@@ -100,7 +111,45 @@ class YahooDirectProvider:
             s = requests.Session()
             s.headers.update(HEADERS)
             self._local.session = s
+        if self._cookies:
+            s.cookies.update(self._cookies)
         return s
+
+    # ------------------------------------------------------------------- auth
+    def _ensure_auth(self, force: bool = False) -> str | None:
+        """Obtain (or refresh) Yahoo's crumb plus its paired cookie.
+
+        The crumb is only valid alongside the cookie handed out with it, so both
+        are captured in one exchange. Returns None if Yahoo declines, in which
+        case fundamentals are simply skipped rather than failing the run.
+        """
+        with self._auth_lock:
+            if self._crumb and not force:
+                return self._crumb
+            import requests
+
+            try:
+                s = requests.Session()
+                s.headers.update(HEADERS)
+                s.get(COOKIE_SEED, timeout=25)
+                resp = s.get(GETCRUMB, timeout=25)
+                crumb = (resp.text or "").strip()
+                # A valid crumb is a short opaque token; an HTML page or an
+                # empty body means Yahoo redirected us to a consent wall.
+                if not crumb or len(crumb) > 32 or "<" in crumb:
+                    log.warning("Could not obtain a Yahoo crumb (got %r)",
+                                crumb[:40])
+                    self._crumb = None
+                    return None
+                self._crumb = crumb
+                self._cookies = requests.utils.dict_from_cookiejar(s.cookies)
+                log.info("Yahoo fundamentals auth acquired (%d cookies)",
+                         len(self._cookies))
+                return self._crumb
+            except Exception as exc:  # noqa: BLE001 - fundamentals are optional
+                log.warning("Yahoo crumb bootstrap failed: %s", exc)
+                self._crumb = None
+                return None
 
     # ------------------------------------------------------------------ fetch
     def fetch(
@@ -266,6 +315,150 @@ class YahooDirectProvider:
             ))
         bars.sort(key=lambda b: b.date)
         return bars, gaps
+
+    # ----------------------------------------------------------- fundamentals
+    def fetch_fundamentals(
+        self,
+        symbols: list[str],
+        pause: float = 0.5,
+        workers: int = 4,
+    ) -> dict[str, dict]:
+        """Forward P/E, market cap, PEG and analyst targets, per symbol.
+
+        quoteSummary has no batch form, so this is one request per symbol. Call
+        it only for names that already passed the liquidity screen.
+        """
+        symbols = list(dict.fromkeys(symbols))
+        if not symbols:
+            return {}
+        if not self._ensure_auth():
+            log.warning("Skipping fundamentals: no Yahoo crumb available")
+            return {}
+
+        workers = max(1, workers)
+        throttle = _Throttle(max(0.0, pause) / workers)
+        out: dict[str, dict] = {}
+        done = 0
+        step = max(1, self.batch_size)
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for symbol, data in zip(
+                symbols,
+                pool.map(lambda s: self._fundamentals_one(s, throttle), symbols),
+            ):
+                done += 1
+                if data:
+                    out[symbol] = data
+                if done % step == 0 or done == len(symbols):
+                    log.info("  fundamentals %d/%d symbols (%d with data)",
+                             done, len(symbols), len(out))
+        return out
+
+    def _fundamentals_one(self, symbol: str, throttle: "_Throttle") -> dict | None:
+        params = {"modules": SUMMARY_MODULES, "crumb": self._crumb}
+        refreshed = False
+        for attempt in range(self.max_retries):
+            throttle.wait()
+            host = HOSTS[attempt % len(HOSTS)]
+            try:
+                resp = self._session().get(
+                    QUOTE_SUMMARY % (host, symbol), params=params, timeout=30)
+            except Exception as exc:  # noqa: BLE001 - network flake, retry
+                log.debug("  %s fundamentals request error: %s", symbol, exc)
+                time.sleep(1.0 * (attempt + 1))
+                continue
+
+            if resp.status_code == 429:
+                throttle.penalise()
+                time.sleep(2.0 * (attempt + 1))
+                continue
+            if resp.status_code in (401, 403) and not refreshed:
+                # Crumb expired mid-run; get a new one and try again.
+                refreshed = True
+                if self._ensure_auth(force=True):
+                    params["crumb"] = self._crumb
+                    continue
+                return None
+            if resp.status_code in (404, 400):
+                return None        # no fundamentals for this listing
+            if resp.status_code != 200:
+                time.sleep(1.0 * (attempt + 1))
+                continue
+
+            throttle.relax()
+            try:
+                return self._parse_fundamentals(resp.json())
+            except Exception as exc:  # noqa: BLE001
+                log.debug("  %s fundamentals parse error: %s", symbol, exc)
+                return None
+        return None
+
+    @staticmethod
+    def _num(node: dict | None, key: str) -> float | None:
+        """Pull a numeric out of Yahoo's {"raw": x, "fmt": "..."} wrappers."""
+        v = (node or {}).get(key)
+        if isinstance(v, dict):
+            v = v.get("raw")
+        if v is None or isinstance(v, (str, bool)):
+            return None
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            return None
+        if f != f or abs(f) == float("inf"):
+            return None
+        return f
+
+    @classmethod
+    def _parse_fundamentals(cls, payload: dict) -> dict | None:
+        result = ((payload or {}).get("quoteSummary") or {}).get("result")
+        if not result:
+            return None
+        r0 = result[0] or {}
+        price = r0.get("price") or {}
+        detail = r0.get("summaryDetail") or {}
+        stats = r0.get("defaultKeyStatistics") or {}
+        fin = r0.get("financialData") or {}
+
+        def first(*vals):
+            for v in vals:
+                if v is not None:
+                    return v
+            return None
+
+        forward_pe = first(cls._num(detail, "forwardPE"),
+                           cls._num(stats, "forwardPE"))
+        # Yahoo has been migrating pegRatio -> trailingPegRatio; accept either.
+        peg = first(cls._num(stats, "pegRatio"),
+                    cls._num(stats, "trailingPegRatio"))
+        market_cap = first(cls._num(price, "marketCap"),
+                           cls._num(detail, "marketCap"))
+
+        # Absurd values are Yahoo data errors far more often than reality.
+        if forward_pe is not None and not (-1000 < forward_pe < 10000):
+            forward_pe = None
+        if peg is not None and not (-100 < peg < 1000):
+            peg = None
+        if market_cap is not None and market_cap <= 0:
+            market_cap = None
+
+        analysts = cls._num(fin, "numberOfAnalystOpinions")
+        return {
+            "forward_pe": forward_pe,
+            "trailing_pe": first(cls._num(detail, "trailingPE"),
+                                 cls._num(price, "trailingPE")),
+            "peg": peg,
+            "market_cap": market_cap,
+            "target_mean": cls._num(fin, "targetMeanPrice"),
+            "target_high": cls._num(fin, "targetHighPrice"),
+            "target_low": cls._num(fin, "targetLowPrice"),
+            "analysts": int(analysts) if analysts else None,
+            # Yahoo's own quote for the same symbol. Used to sanity-check that
+            # the price target is quoted in the currency we think it is.
+            "quote_price": first(cls._num(fin, "currentPrice"),
+                                 cls._num(price, "regularMarketPrice")),
+            "currency": (price.get("currency") or "") or None,
+        }
 
     # --------------------------------------------------------------------- fx
     def fx_rate(self, pair: str) -> float | None:

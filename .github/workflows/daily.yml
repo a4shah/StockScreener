@@ -40,8 +40,10 @@ jobs:
       - name: Run tests
         run: python -m unittest discover -s tests
 
-      # The cache is what makes this cheap: a cold start pulls ~14 months for
-      # ~8,000 symbols, every later run only tops up the last few sessions.
+      # The cache is what makes this cheap: a cold start pulls ~26 months for
+      # ~8,300 symbols, every later run only tops up the last few sessions.
+      # Widening the lookback windows invalidates it automatically -- the
+      # screener stores a signature alongside the bars and backfills on change.
       - name: Restore price cache
         id: cache
         uses: actions/cache/restore@v4

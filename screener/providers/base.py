@@ -37,6 +37,19 @@ class PriceProvider(Protocol):
         """Latest rate for a pair such as ``CADUSD``. None if unavailable."""
         ...
 
+    def fetch_fundamentals(
+        self,
+        symbols: list[str],
+        pause: float = 0.5,
+        workers: int = 4,
+    ) -> dict[str, dict]:
+        """Return {symbol: {forward_pe, peg, market_cap, target_mean, ...}}.
+
+        Optional: callers must tolerate a provider that does not implement it,
+        since the price screen itself does not depend on fundamentals.
+        """
+        ...
+
 
 def get_provider(name: str, cfg) -> PriceProvider:
     """Resolve a provider by name.
