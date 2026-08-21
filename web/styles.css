@@ -59,6 +59,38 @@ input:focus, select:focus, button:focus-visible {
 }
 
 /* ----------------------------------------------------------------- stats */
+.intro {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+.intro .lede { margin: 0; max-width: 88ch; }
+.intro details { margin-top: 10px; }
+.intro summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 13px;
+  width: fit-content;
+}
+.intro summary:hover { text-decoration: underline; }
+.intro ul {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  max-width: 88ch;
+  color: var(--muted);
+  font-size: 13px;
+}
+.intro li { margin-bottom: 6px; }
+.intro li strong { color: var(--text); }
+.intro .hint {
+  margin: 10px 0 0;
+  max-width: 88ch;
+  color: var(--muted);
+  font-size: 13px;
+}
+
 .stats {
   display: grid; gap: 10px; margin: 16px 0;
   grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));

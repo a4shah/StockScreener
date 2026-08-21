@@ -18,6 +18,49 @@
     <button id="export" type="button">Export CSV</button>
   </header>
 
+  <section class="intro">
+    <p class="lede">
+      A daily momentum screen for US and Canadian equities, built on the premise
+      that stocks making <em>repeated</em> new highs tend to keep outperforming.
+      It scans every reasonably liquid listing on Nasdaq, NYSE, the TSX and the
+      TSX Venture, counts how persistently each one has hit new 52-week highs
+      over the past year, and pairs that with a trend-exit signal and analyst
+      valuation context. It refreshes automatically after each close.
+    </p>
+    <details>
+      <summary>How to read the columns</summary>
+      <ul>
+        <li><strong>New Highs</strong> &mdash; the core signal. Sessions in the
+          past year that closed above <em>every</em> close of the preceding 52
+          weeks. A high number means the stock has been breaking out repeatedly,
+          not just once.</li>
+        <li><strong>Last High</strong> &mdash; trading days since the most recent
+          one. Small numbers mean the trend is still live; a large number next to
+          a high count means it has stalled.</li>
+        <li><strong>100d SMA</strong>, <strong>vs SMA</strong> and
+          <strong>Held</strong> &mdash; the exit metric. <em>ABOVE</em> means the
+          stock is still trading over its 100-day average, and Held counts the
+          consecutive sessions it has stayed on that side.</li>
+        <li><strong>To Target</strong> &mdash; the mean 1-year analyst price
+          target against the current price. This is valuation headroom, not
+          momentum: a name can have strong highs and little upside left, or the
+          reverse.</li>
+        <li><strong>Mkt Cap</strong>, <strong>Fwd P/E</strong> and
+          <strong>PEG</strong> &mdash; context from Yahoo Finance. Blank where
+          Yahoo publishes no figure, which is common for PEG. Market cap is
+          converted to USD so one sort ranks both countries.</li>
+        <li><strong>1y Trend</strong> &mdash; a sparkline of the past year of
+          closing prices.</li>
+      </ul>
+      <p class="hint">
+        The view opens on US names over $100 trading above their 100-day SMA,
+        ranked by analyst upside. Clearing the Market and Min price filters
+        widens it to the full screen &mdash; everything over $5 with more than
+        500K average daily shares, Canada included.
+      </p>
+    </details>
+  </section>
+
   <div class="stats" id="stats"></div>
 
   <div class="filters">
