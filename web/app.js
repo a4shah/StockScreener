@@ -10,7 +10,9 @@
     payload: null,
     rows: [],
     view: [],
-    sortKey: "new_high_count",
+    // Default view leads with analyst upside; names without a price target
+    // have a null here and sink to the bottom.
+    sortKey: "gain_to_target",
     sortDir: -1
   };
 
@@ -309,7 +311,10 @@
       "so their count is measured over a shorter window. " +
       "<strong>Mkt Cap, Fwd P/E, PEG and Target</strong> come from Yahoo " +
       "Finance; To Target is the mean 1-year analyst target against the " +
-      "price shown here.";
+      "price shown here. The default view is US names over $100 sorted by " +
+      "To Target &mdash; the dataset itself goes down to $" +
+      num(c.min_price, 2) + " and includes Canada, so clearing those two " +
+      "filters widens the screen.";
 
     document.getElementById("minhighs").max =
       String(Math.max(10, state.maxCount));
@@ -390,9 +395,9 @@
     });
     document.getElementById("reset").addEventListener("click", function () {
       document.getElementById("q").value = "";
-      document.getElementById("market").value = "";
+      document.getElementById("market").value = "US";
       document.getElementById("sma").value = "above";
-      document.getElementById("minprice").value = "";
+      document.getElementById("minprice").value = "100";
       document.getElementById("minadv").value = "";
       document.getElementById("maxdays").value = "";
       mh.value = "1";

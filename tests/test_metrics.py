@@ -89,6 +89,30 @@ class TestNewHighFlags(unittest.TestCase):
         # lookback 2: index 2 compares 12 vs max(10,11)=11 -> True
         self.assertEqual(new_high_flags(vals, 2), [False, False, True, True])
 
+    def test_matches_bruteforce_on_realistic_walk(self):
+        """The published count must equal the obvious O(n*w) definition.
+
+        sliding_window_max is optimised; this pins the *metric* built on it
+        against a naive re-implementation over a random walk, at the same
+        252/252 windows the screener actually ships.
+        """
+        import random
+        random.seed(11)
+        price = 50.0
+        vals = []
+        for _ in range(600):
+            price = max(1.0, price * (1.0 + random.gauss(0.0008, 0.02)))
+            vals.append(price)
+
+        lookback = 252
+        expected = [False] * len(vals)
+        for i in range(lookback, len(vals)):
+            expected[i] = vals[i] > max(vals[i - lookback:i])
+
+        actual = new_high_flags(vals, lookback)
+        self.assertEqual(actual, expected)
+        self.assertEqual(sum(actual[-252:]), sum(expected[-252:]))
+
 
 class TestComputeMetrics(unittest.TestCase):
     def test_rising_series_full_house(self):
